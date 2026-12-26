@@ -1,0 +1,18 @@
+# Rust build artifacts
+/target/
+
+# SQLite files (in case you ever create a local test DB inside the repo)
+*.db
+*.db-shm
+*.db-wal
+
+# Local shell history / scratch files
+.ronsole_history
+MSCW.txt
+
+# Editor / OS clutter
+.vscode/
+*.swp
+*.swo
+.DS_Store
+

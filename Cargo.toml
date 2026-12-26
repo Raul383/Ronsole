@@ -1,0 +1,9 @@
+[package]
+name = "mysh"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+libc = "0.2.192"
+rustyline = "19.0.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
