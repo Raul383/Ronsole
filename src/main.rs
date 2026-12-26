@@ -1,9 +1,9 @@
 pub mod core;
 use crate::core::builtins::handle_ws;
-use crate::core::executor::{ExecOutcome, execute_pipeline};
+use crate::core::executor::{execute_command_list, ExecOutcome};
 use crate::core::history::HistoryStore;
 use crate::core::lexer::tokenize;
-use crate::core::parser::parse_pipeline;
+use crate::core::parser::parse_command_list;
 use crate::core::workspace::WorkspaceManager;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -92,15 +92,15 @@ fn main() {
                 continue;
             }
 
-            let pipeline = match parse_pipeline(tokens) {
-                Ok(p) => p,
+            let chains = match parse_command_list(tokens) {
+                Ok(c) => c,
                 Err(e) => {
                     eprintln!("{e}");
                     continue;
                 }
             };
 
-            match execute_pipeline(pipeline) {
+            match execute_command_list(chains) {
                 ExecOutcome::Exit => break 'shell,
                 ExecOutcome::Status(code) => code,
             }

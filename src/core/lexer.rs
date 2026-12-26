@@ -1,13 +1,22 @@
 use std::env;
 
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Token {
     Word(String),
     Pipe,        // |
     RedirectIn,  // <
     RedirectOut, // >
     RedirectApp, // >>
+    And,         // &&
+    Or,          // ||
+    Semi,        // ;
+}
+
+fn push_current(current: &mut String, tokens: &mut Vec<Token>) {
+    if !current.is_empty() {
+        tokens.push(Token::Word(std::mem::take(current)));
+    }
 }
 
 pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
@@ -64,26 +73,39 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 }
             }
             ' ' | '\t' => {
-                if !current.is_empty() {
-                    tokens.push(Token::Word(std::mem::take(&mut current)));
+                push_current(&mut current, &mut tokens);
+            }
+
+            ';' => {
+                push_current(&mut current, &mut tokens);
+                tokens.push(Token::Semi);
+            }
+
+            '&' => {
+                push_current(&mut current, &mut tokens);
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                    tokens.push(Token::And);
+                } else {
+                    return Err("syntax error: unexpected '&'".to_string());
                 }
             }
+
             '|' => {
-                if !current.is_empty() {
-                    tokens.push(Token::Word(std::mem::take(&mut current)));
+                push_current(&mut current, &mut tokens);
+                if chars.peek() == Some(&'|') {
+                    chars.next();
+                    tokens.push(Token::Or);
+                } else {
+                    tokens.push(Token::Pipe);
                 }
-                tokens.push(Token::Pipe);
             }
             '<' => {
-                if !current.is_empty() {
-                    tokens.push(Token::Word(std::mem::take(&mut current)));
-                }
+                push_current(&mut current, &mut tokens);
                 tokens.push(Token::RedirectIn);
             }
             '>' => {
-                if !current.is_empty() {
-                    tokens.push(Token::Word(std::mem::take(&mut current)));
-                }
+                push_current(&mut current, &mut tokens);
                 if chars.peek() == Some(&'>') {
                     chars.next();
                     tokens.push(Token::RedirectApp);
@@ -94,13 +116,10 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             _ => current.push(ch),
         }
     }
+        push_current(&mut current, &mut tokens);
 
     if in_single_quote || in_double_quote {
         return Err("syntax error: unclosed quote".to_string());
-    }
-
-    if !current.is_empty() {
-        tokens.push(Token::Word(current));
     }
 
     Ok(tokens)
