@@ -1,14 +1,37 @@
+use crate::core::parser::{ChainOp, ChainedPipeline, ParsedCommand};
 use std::env;
 use std::fs::{File, OpenOptions};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use crate::core::parser::ParsedCommand;
 
 pub enum ExecOutcome {
     Exit,
     Status(i32),
+}
+
+pub fn execute_command_list(chains: Vec<ChainedPipeline>) -> ExecOutcome {
+    let mut last_status = 0;
+
+    for entry in chains {
+        let should_run = match entry.op {
+            ChainOp::Always => true,
+            ChainOp::And => last_status == 0,
+            ChainOp::Or => last_status != 0,
+        };
+
+        if !should_run {
+            continue;
+        }
+
+        match execute_pipeline(entry.pipeline) {
+            ExecOutcome::Exit => return ExecOutcome::Exit,
+            ExecOutcome::Status(code)=> last_status = code,
+        }
+    }
+
+    ExecOutcome::Status(last_status)
 }
 
 pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {

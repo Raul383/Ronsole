@@ -1,3 +1,4 @@
+
 use crate::core::lexer::Token;
 
 
@@ -58,6 +59,9 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
                 Some(Token::Word(file)) => stdout_file = Some((file, true)),
                 _ => return Err("syntax error: expected file after '>>'".to_string()),
             },
+            Token::And | Token::Or | Token::Semi => {
+                return Err("syntax error: unexpected control operator".to_string());
+            }
         }
     }
 
@@ -69,4 +73,57 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
     );
 
     Ok(commands)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainOp {
+    Always, // first command, or after ';'
+    And,    // after '&&'
+    Or,     // after '||'
+}
+
+#[derive(Debug)]
+pub struct ChainedPipeline {
+    pub op: ChainOp,
+    pub pipeline: Vec<ParsedCommand>,
+}
+
+pub fn parse_command_list(tokens: Vec<Token>) -> Result<Vec<ChainedPipeline>, String> {
+    let mut chains = Vec::new();
+    let mut current_op = ChainOp::Always;
+    let mut current_tokens = Vec::new();
+
+    for token in tokens {
+        match token {
+            Token::Semi | Token::And | Token::Or => {
+                if current_tokens.is_empty() {
+                    return Err("syntax error: unexpected control operator".to_string());
+                }
+                let pipeline = parse_pipeline(std::mem::take(&mut current_tokens))?;
+                chains.push(ChainedPipeline {
+                    op: current_op,
+                    pipeline,
+                });
+                current_op = match token {
+                    Token::Semi => ChainOp::Always,
+                    Token::And => ChainOp::And,
+                    Token::Or => ChainOp::Or,
+                    _ => unreachable!(),
+                };
+            }
+            other => current_tokens.push(other),
+        }
+    }
+
+    if !current_tokens.is_empty() {
+        let pipeline = parse_pipeline(current_tokens)?;
+        chains.push(ChainedPipeline {
+            op: current_op,
+            pipeline,
+        });
+    } else if current_op != ChainOp::Always {
+        return Err("syntax error: expected command after operator".to_string());
+    }
+
+    Ok(chains)
 }
