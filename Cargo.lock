@@ -169,15 +169,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-name = "mysh"
-version = "0.1.0"
-dependencies = [
- "libc",
- "rusqlite",
- "rustyline",
-]
-
-[[package]]
 name = "nibble_vec"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -248,6 +239,15 @@ checksum = "939e849e30184f1d64b4a650b907c04fe25af8ca0f7aaf6b37952d8f7c21aa70"
 dependencies = [
  "endian-type",
  "nibble_vec",
+]
+
+[[package]]
+name = "ronsole"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rusqlite",
+ "rustyline",
 ]
 
 [[package]]
