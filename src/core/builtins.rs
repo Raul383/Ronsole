@@ -1,3 +1,4 @@
+use crate::core::history::{HistoryScope, HistoryStore};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -98,6 +99,79 @@ pub fn handle_ws(
         },
         _ => {
             eprintln!("Usage: ws [list | add <name> [path] | use <name> | clear | rm <name>]");
+            1
+        }
+    }
+}
+
+pub fn handle_history(
+    args: &[&str],
+    history: &HistoryStore,
+    cwd: &str,
+    active_ws: Option<&str>,
+) -> i32 {
+    let mut limit: usize = 20;
+    let mut use_ws = false;
+    let mut use_cwd = false;
+    let mut keyword: Option<&str> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "-n" => {
+                if let Some(n_str) = args.get(i + 1) {
+                    match n_str.parse::<usize>() {
+                        Ok(n) => limit = n,
+                        Err(_) => {
+                            eprintln!("history: invalid limit '{n_str}'");
+                            return 1;
+                        }
+                    }
+                    i += 1;
+                } else {
+                    eprintln!("history: -n requires a number");
+                    return 1;
+                }
+            }
+            "--ws" => use_ws = true,
+            "--cwd" => use_cwd = true,
+            other => keyword = Some(other),
+        }
+        i += 1;
+    }
+
+    let scope = if use_ws {
+        match active_ws {
+            Some(ws) => HistoryScope::Workspace(ws),
+            None => {
+                eprintln!("history: no active workspace");
+                return 1;
+            }
+        }
+    } else {
+        HistoryScope::General
+    };
+
+    let cwd_filter = if use_cwd { Some(cwd) } else { None };
+
+    match history.search(scope, cwd_filter, keyword, limit) {
+        Ok(entries) => {
+            // Print oldes -> newest so the most recent command is at the bottom
+            for entry in entries.into_iter().rev() {
+                let ws_tag = entry
+                    .workspace
+                    .as_deref()
+                    .map(|w| format!(" [{w}]"))
+                    .unwrap_or_default();
+                println!(
+                    "{:>4} [{}]{} {}",
+                    entry.id, entry.exit_code, ws_tag, entry.command
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("history: {e}");
             1
         }
     }

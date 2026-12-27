@@ -81,7 +81,7 @@ impl HistoryStore {
                     "SELECT id, timestamp, command, cwd, workspace, exit_code
                     FROM history
                     WHERE timestamp BETWEEN ?1 AND ?2
-                    ORDER BY timestamp DESC
+                    ORDER BY timestamp DESC, id DESC
                     LIMIT ?3",
                 )?;
                 let rows = stmt.query_map(params![from, to, limit as i64], row_to_entry)?;
@@ -112,6 +112,39 @@ impl HistoryStore {
             "UPDATE history SET workspace = ?1 WHERE workspace = ?2",
             params![new_name, old_name],
         )
+    }
+
+    pub fn search(
+        &self,
+        scope: HistoryScope,
+        cwd: Option<&str>,
+        keyword: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>> {
+        let mut sql = String::from(
+            "SELECT id, timestamp, command, cwd, workspace, exit_code FROM history WHERE 1=1",
+        );
+        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let HistoryScope::Workspace(ws) = scope {
+            sql.push_str(" AND workspace = ?");
+            bind_values.push(ws.to_string().into());
+        }
+        if let Some(dir) = cwd {
+            sql.push_str(" AND cwd = ?");
+            bind_values.push(dir.to_string().into());
+        }
+        if let Some(kw) = keyword {
+            sql.push_str(" AND command LIKE ?");
+            bind_values.push(format!("%{kw}%").into());
+        }
+
+        sql.push_str(" ORDER BY timestamp DESC, id DESC LIMIT ?");
+        bind_values.push((limit as i64).into());
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), row_to_entry)?;
+        rows.collect()
     }
 }
 

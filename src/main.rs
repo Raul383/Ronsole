@@ -1,5 +1,5 @@
 pub mod core;
-use crate::core::builtins::handle_ws;
+use crate::core::builtins::{handle_history, handle_ws};
 use crate::core::executor::{execute_command_list, ExecOutcome};
 use crate::core::history::HistoryStore;
 use crate::core::lexer::tokenize;
@@ -82,6 +82,8 @@ fn main() {
         let parts: Vec<&str> = line.split_whitespace().collect();
         last_status = if parts.first() == Some(&"ws") {
             handle_ws(&parts[1..], &mut workspaces, &mut active_workspace)
+        } else if parts.first() == Some(&"history") {
+            handle_history(&parts[1..], &history, &cwd_str, resolved_ws.as_deref())
         } else {
             let tokens = match tokenize(line, last_status) {
                 Ok(t) => t,
