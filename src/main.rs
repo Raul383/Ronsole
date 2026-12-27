@@ -38,6 +38,8 @@ fn main() {
         .expect("failed to load workspaces");
 
     let mut active_workspace: Option<String> = None;
+
+    let mut last_status = 0;
     'shell: loop {
         let readline = rl.readline("ronsole> ");
         let line = match readline {
@@ -78,24 +80,27 @@ fn main() {
             .map(str::to_string);
 
         let parts: Vec<&str> = line.split_whitespace().collect();
-        let last_exit_code = if parts.first() == Some(&"ws") {
+        last_status = if parts.first() == Some(&"ws") {
             handle_ws(&parts[1..], &mut workspaces, &mut active_workspace)
         } else {
-            let tokens = match tokenize(line) {
+            let tokens = match tokenize(line, last_status) {
                 Ok(t) => t,
                 Err(e) => {
                     eprintln!("{e}");
+                    last_status = 2;
                     continue;
                 }
             };
+
             if tokens.is_empty() {
                 continue;
             }
 
             let chains = match parse_command_list(tokens) {
-                Ok(c) => c,
+                Ok(chains) => chains,
                 Err(e) => {
                     eprintln!("{e}");
+                    last_status = 2;
                     continue;
                 }
             };
@@ -105,6 +110,6 @@ fn main() {
                 ExecOutcome::Status(code) => code,
             }
         };
-    let _ = history.record(line, &cwd_str, resolved_ws.as_deref(), last_exit_code);
+    let _ = history.record(line, &cwd_str, resolved_ws.as_deref(), last_status);
     }
 }

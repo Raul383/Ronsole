@@ -19,7 +19,7 @@ fn push_current(current: &mut String, tokens: &mut Vec<Token>) {
     }
 }
 
-pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
+pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
     let mut current = String::new();
@@ -39,7 +39,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         if in_double_quote {
             match ch {
                 '"' => in_double_quote = false,
-                '$' => current.push_str(&read_env_var(&mut chars)),
+                '$' => current.push_str(&read_env_var(&mut chars, last_status)),
                 '\\' => {
                     if let Some(escaped) = chars.next() {
                         current.push(escaped);
@@ -55,7 +55,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         match ch {
             '\'' => in_single_quote = true,
             '"' => in_double_quote = true,
-            '$' => current.push_str(&read_env_var(&mut chars)),
+            '$' => current.push_str(&read_env_var(&mut chars, last_status)),
             '~' if current.is_empty()
                 && matches!(chars.peek(), None | Some('/') | Some(' ') | Some('\t')) =>
             {
@@ -125,7 +125,12 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
-pub fn read_env_var(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
+pub fn read_env_var(chars: &mut std::iter::Peekable<std::str::Chars>, last_status: i32) -> String {
+    if chars.peek() == Some(&'?') {
+        chars.next();
+        return last_status.to_string();
+    }
+
     let mut name = String::new();
 
     if chars.peek() == Some(&'{') {
@@ -150,6 +155,9 @@ pub fn read_env_var(chars: &mut std::iter::Peekable<std::str::Chars>) -> String 
 
     if name.is_empty() {
         return "$".to_string(); // bare '$' stays literal
+    }
+    if name == "?" {
+        return last_status.to_string();
     }
 
     env::var(&name).unwrap_or_default()

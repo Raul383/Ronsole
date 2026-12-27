@@ -1,7 +1,8 @@
 use crate::core::parser::{ChainOp, ChainedPipeline, ParsedCommand};
 use std::env;
 use std::fs::{File, OpenOptions};
-use std::os::unix::process::CommandExt;
+use std::io::ErrorKind;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
@@ -133,7 +134,11 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                     Err(e) => {
                         previous_command = None;
                         eprintln!("{cmd}: {e}");
-                        exit_code = 1;
+                        exit_code = match e.kind() {
+                            ErrorKind::NotFound => 127,
+                            ErrorKind::PermissionDenied => 126,
+                            _ => 1,
+                        };
                         break;
                     }
                 }
@@ -143,7 +148,12 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
 
     if let Some(mut final_command) = previous_command {
         match final_command.wait() {
-            Ok(status) => exit_code = status.code().unwrap_or(1),
+            Ok(status) => {
+                exit_code = status
+                    .code()
+                    .or_else(|| status.signal().map(|sig| 128 + sig))
+                    .unwrap_or(1);
+            }
             Err(e) => {
                 eprintln!("{e}");
                 exit_code = 1;
