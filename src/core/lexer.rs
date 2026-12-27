@@ -4,13 +4,16 @@ use std::env;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Token {
     Word(String),
-    Pipe,        // |
-    RedirectIn,  // <
-    RedirectOut, // >
-    RedirectApp, // >>
-    And,         // &&
-    Or,          // ||
-    Semi,        // ;
+    Pipe,               // |
+    RedirectIn,         // <
+    RedirectOut,        // >
+    RedirectApp,        // >>
+    And,                // &&
+    Or,                 // ||
+    Semi,               // ;
+    RedirectErr,        // 2>
+    RedirectErrApp,     // 2>>
+    RedirectErrToOut,   // 2>&1
 }
 
 fn push_current(current: &mut String, tokens: &mut Vec<Token>) {
@@ -53,6 +56,9 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
         }
 
         match ch {
+            '#' if current.is_empty() => {
+                break;
+            }
             '\'' => in_single_quote = true,
             '"' => in_double_quote = true,
             '$' => current.push_str(&read_env_var(&mut chars, last_status)),
@@ -105,6 +111,23 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
                 tokens.push(Token::RedirectIn);
             }
             '>' => {
+                if current == "2" {
+                    current.clear();
+                    if chars.peek() == Some(&'>') {
+                        chars.next();
+                        tokens.push(Token::RedirectErrApp);
+                    } else if chars.peek() == Some(&'&') {
+                        chars.next();
+                        if chars.peek() == Some(&'1') {
+                            chars.next();
+                            tokens.push(Token::RedirectErrToOut);
+                        } else {
+                            return Err("syntax error: expected '1' after '2>&'".to_string());
+                        }
+                    } else {
+                        tokens.push(Token::RedirectErr);
+                    }
+                } else {
                 push_current(&mut current, &mut tokens);
                 if chars.peek() == Some(&'>') {
                     chars.next();
@@ -113,6 +136,7 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
                     tokens.push(Token::RedirectOut);
                 }
             }
+        }
             _ => current.push(ch),
         }
     }

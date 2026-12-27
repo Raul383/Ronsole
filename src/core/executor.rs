@@ -1,7 +1,10 @@
+use libc::{O_APPEND, exit};
+
 use crate::core::parser::{ChainOp, ChainedPipeline, ParsedCommand};
 use std::env;
 use std::fs::{File, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
+use std::os::unix::io::FromRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -35,25 +38,93 @@ pub fn execute_command_list(chains: Vec<ChainedPipeline>) -> ExecOutcome {
     ExecOutcome::Status(last_status)
 }
 
+fn open_stdout_file(path: &str, append: bool) -> Result<File, String> {
+    let result = if append {
+        OpenOptions::new().create(true).append(true).open(path)
+    } else {
+        OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+    };
+    result.map_err(|e| format!("{path}: {e}"))
+}
+
+/// Sends a built-in's output to a file (`>`/`>>`), a pipe (`|`), or stdout.
+/// Returns `Ok(Some(read_end))` if piped, `Ok(None)` otherwise.
+fn emit_builtin_output(
+    output: String,
+    stdout_file: Option<(String, bool)>,
+    has_next: bool,
+) -> Result<Option<Stdio>, String> {
+    if let Some((path, append)) = stdout_file {
+        let mut file = open_stdout_file(&path, append)?;
+        file.write_all(output.as_bytes())
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok(None)
+    } else if has_next {
+        let mut fds = [0 as libc::c_int; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err("pipe failed".to_string());
+        }
+        let reader = unsafe { Stdio::from_raw_fd(fds[0]) };
+        let mut writer = unsafe { File::from_raw_fd(fds[1]) };
+        // Write on a separate thread so large outputs (e.g `env`) can't fill
+        // the 64KB pipe buffer and deadlock before the next command reads it.
+        std::thread::spawn(move || {
+            let _ = writer.write_all(output.as_bytes());
+        });
+        Ok(Some(reader))
+    } else {
+        print!("{output}");
+        let _ = std::io::stdout().flush();
+        Ok(None)
+    }
+}
+
 pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
     let mut commands = pipeline.into_iter().peekable();
     let mut previous_command: Option<Child> = None;
+    let mut previous_pipe: Option<Stdio> = None;
     let mut exit_code: i32 = 0;
 
     while let Some(parsed) = commands.next() {
         match parsed.cmd.as_str() {
             "exit" => return ExecOutcome::Exit,
             "cd" => {
-                let target = parsed
-                    .args
-                    .first()
-                    .cloned()
-                    .or_else(|| env::var("HOME").ok())
-                    .unwrap_or_else(|| "/".to_string());
+                let old_pwd = env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string());
+
+                let target = match parsed.args.first().map(String::as_str) {
+                    Some("-") => match env::var("OLDPWD") {
+                        Ok(prev) => {
+                            println!("{prev}");
+                            prev
+                        }
+                        Err(_) => {
+                            eprintln!("cd: OLDPWD not set");
+                            exit_code = 1;
+                            previous_command = None;
+                            continue;
+                        }
+                    },
+                    Some(dir) => dir.to_string(),
+                    None => env::var("HOME").unwrap_or_else(|_| "/".to_string()),
+                };
+
                 if let Err(e) = env::set_current_dir(Path::new(&target)) {
                     eprintln!("cd: {e}");
                     exit_code = 1;
                 } else {
+                    if let Some(old) = old_pwd {
+                        // Safety: single-threaded shell loop
+                        unsafe { env::set_var("OLDPWD", old) };
+                    }
+                    if let Ok(new_pwd) = env::current_dir() {
+                        unsafe { env::set_var("PWD", new_pwd.to_string_lossy().as_ref())};
+                    }
                     exit_code = 0;
                 }
                 previous_command = None;
@@ -71,6 +142,82 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                 }
                 previous_command = None;
             }
+            "pwd" => {
+                previous_command = None;
+                previous_pipe = None;
+                match env::current_dir() {
+                    Ok(dir) => {
+                        let out = format!("{}\n", dir.display());
+                        match emit_builtin_output(out, parsed.stdout_file, commands.peek().is_some()) {
+                            Ok(pipe) => {
+                                previous_pipe = pipe;
+                                exit_code = 0;
+                            }
+                            Err(e) => {
+                                eprintln!("pwd: {e}");
+                                exit_code = 1;
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("pwd: {e}");
+                        exit_code = 1;
+                    }
+                }
+            }
+            "echo" => {
+                previous_command = None;
+                previous_pipe = None;
+                let (skip_newline, rest) = if parsed.args.first().map(String::as_str) == Some("-n") {
+                    (true, &parsed.args[1..])
+                } else {
+                    (false, parsed.args.as_slice())
+                };
+                let mut out = rest.join (" ");
+                if !skip_newline {
+                    out.push('\n');
+                }
+                match emit_builtin_output(out, parsed.stdout_file, commands.peek().is_some()) {
+                    Ok(pipe) => {
+                        previous_pipe = pipe;
+                        exit_code = 0;
+                    }
+                    Err(e) => {
+                        eprintln!("echo: {e}");
+                        exit_code = 1;
+                        break;
+                    }
+                }
+            }
+            "unset" => {
+                for key in &parsed.args {
+                    //Safety: single-threaded shell loop
+                    unsafe { env::remove_var(key)};
+                }
+                exit_code = 0;
+                previous_command = None;
+                previous_pipe = None;
+            }
+            "env" => {
+                previous_command = None;
+                previous_pipe = None;
+                let mut out = String::new();
+                for (key, val) in env::vars() {
+                    out.push_str(&format!("{key}={val}\n"));
+                }
+                match emit_builtin_output(out, parsed.stdout_file, commands.peek().is_some()) {
+                    Ok(pipe) => {
+                        previous_pipe = pipe;
+                        exit_code = 0;
+                    }
+                    Err(e) => {
+                        eprintln!("env: {e}");
+                        exit_code = 1;
+                        break;
+                    }
+                }
+            }
             cmd => {
                 let stdin_cfg = if let Some(path) = parsed.stdin_file {
                     match File::open(&path) {
@@ -78,10 +225,13 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                         Err(e) => {
                             eprintln!("{path}: {e}");
                             previous_command = None;
+                            previous_pipe = None;
                             exit_code = 1;
                             break;
                         }
                     }
+                } else if let Some(pipe) = previous_pipe.take(){
+                    pipe
                 } else {
                     previous_command
                         .take()
@@ -90,22 +240,20 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                         .unwrap_or_else(Stdio::inherit)
                 };
 
-                let stdout_cfg = if let Some((path, append)) = parsed.stdout_file {
-                    let result = if append {
-                        OpenOptions::new().create(true).append(true).open(&path)
-                    } else {
-                        OpenOptions::new()
-                            .create(true)
-                            .write(true)
-                            .truncate(true)
-                            .open(&path)
-                    };
+                let mut stdout_clone_for_err: Option<Stdio> = None;
 
-                    match result {
-                        Ok(file) => Stdio::from(file),
+                let stdout_cfg = if let Some ((path, append)) = parsed.stdout_file {
+                    match open_stdout_file(&path, append) {
+                        Ok(file) => {
+                            if parsed.stderr_to_stdout {
+                                stdout_clone_for_err = file.try_clone().ok().map(Stdio::from);
+                            }
+                            Stdio::from(file)
+                        }
                         Err(e) => {
                             eprintln!("{path}: {e}");
                             previous_command = None;
+                            previous_pipe = None;
                             exit_code = 1;
                             break;
                         }
@@ -116,19 +264,46 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                     Stdio::inherit()
                 };
 
+                let stderr_cfg = if let Some((path, append)) = parsed.stderr_file {
+                    match open_stdout_file(&path,append) {
+                        Ok(file) => Stdio::from(file),
+                        Err(e) => {
+                            eprintln!("{path}: {e}");
+                            previous_command = None;
+                            previous_pipe = None;
+                            exit_code = 1;
+                            break;
+                        }
+                    }
+                } else if parsed.stderr_to_stdout {
+                    if let Some(cloned) = stdout_clone_for_err {
+                        cloned
+                    } else {
+                        // Piping `cmd 2>&1 | next`: handled via pre_exec dup2(1, 2)
+                        Stdio::inherit()
+                    }
+                } else {
+                    Stdio::inherit()
+                };
+
                 let mut command = Command::new(cmd);
                 command
                     .args(&parsed.args)
                     .stdin(stdin_cfg)
-                    .stdout(stdout_cfg);
+                    .stdout(stdout_cfg)
+                    .stderr(stderr_cfg);
 
+                let dup_stderr_to_stdout = parsed.stderr_to_stdout && commands.peek().is_some();
                 unsafe {
-                    command.pre_exec(|| {
+                    command.pre_exec(move || {
                         libc::signal(libc::SIGINT, libc::SIG_DFL);
+                        if dup_stderr_to_stdout {
+                            libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO);
+                        }
                         Ok(())
                     });
                 }
-
+        
                 match command.spawn() {
                     Ok(child) => previous_command = Some(child),
                     Err(e) => {

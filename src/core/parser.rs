@@ -8,6 +8,8 @@ pub struct ParsedCommand {
     pub args: Vec<String>,
     pub stdin_file: Option<String>,
     pub stdout_file: Option<(String, bool)>, // (filename, append)
+    pub stderr_file: Option<(String, bool)>, // (filename, append)
+    pub stderr_to_stdout: bool,              // 2>&1
 }
 
 pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> {
@@ -17,11 +19,15 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
     let mut current_args: Vec<String> = Vec::new();
     let mut stdin_file: Option<String> = None;
     let mut stdout_file: Option<(String, bool)> = None;
+    let mut stderr_file: Option<(String, bool)> = None;
+    let mut stderr_to_stdout = false;
 
     let flush_command = |commands: &mut Vec<ParsedCommand>,
                          args: &mut Vec<String>,
                          stdin_f: &mut Option<String>,
-                         stdout_f: &mut Option<(String, bool)>| {
+                         stdout_f: &mut Option<(String, bool)>,
+                         stderr_f: &mut Option<(String, bool)>,
+                         stderr_to_stdout: &mut bool| {
         if !args.is_empty() {
             let cmd = args.remove(0);
             commands.push(ParsedCommand {
@@ -29,6 +35,8 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
                 args: std::mem::take(args),
                 stdin_file: stdin_f.take(),
                 stdout_file: stdout_f.take(),
+                stderr_file: stderr_f.take(),
+                stderr_to_stdout: std::mem::replace(stderr_to_stdout, false),
             });
         }
     };
@@ -45,6 +53,8 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
                     &mut current_args,
                     &mut stdin_file,
                     &mut stdout_file,
+                    &mut stderr_file,
+                    &mut stderr_to_stdout,
                 );
             }
             Token::RedirectIn => match iter.next() {
@@ -62,6 +72,24 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
             Token::And | Token::Or | Token::Semi => {
                 return Err("syntax error: unexpected control operator".to_string());
             }
+            Token::RedirectErr => match iter.next() {
+                Some(Token::Word(file)) => {
+                    stderr_file = Some((file, false));
+                    stderr_to_stdout = false;
+                }
+                _ => return Err("syntax error: expected file after '2>'".to_string()),
+            },
+            Token::RedirectErrApp => match iter.next() {
+                Some(Token::Word(file)) => {
+                    stderr_file = Some((file, true));
+                    stderr_to_stdout = false;
+                }
+                _ => return Err("syntax error: expected file after '2>>'".to_string()),
+            },
+            Token::RedirectErrToOut => {
+                stderr_to_stdout = true;
+                stderr_file = None;
+            }
         }
     }
 
@@ -70,6 +98,8 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
         &mut current_args,
         &mut stdin_file,
         &mut stdout_file,
+        &mut stderr_file,
+        &mut stderr_to_stdout,
     );
 
     Ok(commands)
