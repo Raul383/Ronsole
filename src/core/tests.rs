@@ -1,3 +1,4 @@
+use crate::core::history::{HistoryScope, HistoryStore};
 use crate::core::lexer::{tokenize, Token};
 use crate::core::parser::{parse_command_list, parse_pipeline, ChainOp};
 
@@ -159,4 +160,110 @@ fn lex_last_exit_status_expansion() {
             Token::Word("127".into()),
         ]
     );
+}
+
+fn seed_history() -> HistoryStore {
+    let store = HistoryStore::open(":memory:").unwrap();
+    store
+        .record("cargo build", "/home/raul/ronsole", Some("ronsole"), 0)
+        .unwrap();
+    store
+        .record("cargo test", "/home/raul/ronsole", Some("ronsole"), 101)
+        .unwrap();
+    store
+        .record("ls -la", "/home/raul/downloads", None, 0)
+        .unwrap();
+    store
+        .record("git status", "/home/raul/other", Some("other"), 0)
+        .unwrap();
+    store
+        .record("cargo run", "/home/raul/ronsole", Some("ronsole"), 0)
+        .unwrap();
+    store
+}
+
+#[test]
+fn history_search_general_other_order_and_limit() {
+    let store = seed_history();
+
+    let entries = store
+        .search(HistoryScope::General, None, None, 2)
+        .unwrap();
+
+    assert_eq!(entries.len(), 2);
+    // Newest first (id DESC tie-breaks same-second timestamp)
+    assert_eq!(entries[0].command, "cargo run");
+    assert_eq!(entries[1].command, "git status");
+}
+
+#[test]
+fn history_search_by_workspace() {
+    let store = seed_history();
+
+    let entries = store
+        .search(HistoryScope::Workspace("ronsole"), None, None, 10)
+        .unwrap();
+
+    let cmds: Vec<&str> = entries.iter().map(|e| e.command.as_str()).collect();
+    assert_eq! (cmds, vec!["cargo run", "cargo test", "cargo build"]);
+}
+
+#[test]
+fn history_search_by_cwd() {
+    let store = seed_history();
+
+    let entries = store
+        .search(HistoryScope::General, Some("/home/raul/downloads"), None, 10)
+        .unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].command, "ls -la");
+}
+
+#[test]
+fn history_search_by_keyword() {
+    let store = seed_history();
+
+    let entries = store
+        .search(HistoryScope::General, None, Some("cargo"), 10)
+        .unwrap();
+
+    let cmds: Vec<&str> = entries.iter().map(|e| e.command.as_str()).collect();
+    assert_eq!(cmds, vec!["cargo run", "cargo test", "cargo build"]);
+}
+
+#[test]
+fn history_search_combined_filters() {
+    let store = seed_history();
+
+    let entries = store
+        .search(
+            HistoryScope::Workspace("ronsole"),
+            Some("/home/raul/ronsole"),
+            Some("test"),
+            10,
+        )
+        .unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].command, "cargo test");
+    assert_eq!(entries[0].exit_code, 101);
+}
+
+#[test]
+fn history_rename_workspace() {
+    let store = seed_history();
+
+    let updated = store.rename_workspace("ronsole", "shell").unwrap();
+    assert_eq!(updated, 3);
+
+    let old_entries = store
+        .search(HistoryScope::Workspace("ronsole" ), None, None, 10)
+        .unwrap();
+    let new_entries = store
+        .search(HistoryScope::Workspace("shell"), None, None, 10)
+        .unwrap();
+
+    assert!(old_entries.is_empty());
+    assert_eq!(new_entries.len(), 3);
 }
