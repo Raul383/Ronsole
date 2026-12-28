@@ -45,7 +45,14 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
                 '$' => current.push_str(&read_env_var(&mut chars, last_status)),
                 '\\' => {
                     if let Some(escaped) = chars.next() {
-                        current.push(escaped);
+                        match escaped {
+                            '"' | '\\' | '$' | '`' => current.push(escaped),
+                            '\n' => {} // line continuation
+                            _ => {
+                                current.push('\\');
+                                current.push(escaped);
+                            }
+                        }
                     } else {
                         return Err("syntax error: trailing backslash".to_string());
                     }
