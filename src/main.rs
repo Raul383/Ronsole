@@ -1,6 +1,6 @@
 pub mod core;
 use crate::core::builtins::{handle_history, handle_ws};
-use crate::core::executor::{execute_command_list, ExecOutcome};
+use crate::core::executor::{ExecOutcome, execute_command_list};
 use crate::core::history::HistoryStore;
 use crate::core::lexer::tokenize;
 use crate::core::parser::parse_command_list;
@@ -10,8 +10,6 @@ use rustyline::error::ReadlineError;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-
-
 
 fn main() {
     unsafe {
@@ -30,12 +28,10 @@ fn main() {
     if let Some(parent) = db_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let history = HistoryStore::open(&db_path)
-        .expect("failed to open history database");
+    let history = HistoryStore::open(&db_path).expect("failed to open history database");
 
     let ws_path = home.join(".config/ronsole/workspaces");
-    let mut workspaces = WorkspaceManager::load(&ws_path)
-        .expect("failed to load workspaces");
+    let mut workspaces = WorkspaceManager::load(&ws_path).expect("failed to load workspaces");
 
     let mut active_workspace: Option<String> = None;
 
@@ -112,6 +108,6 @@ fn main() {
                 ExecOutcome::Status(code) => code,
             }
         };
-    let _ = history.record(line, &cwd_str, resolved_ws.as_deref(), last_status);
+        let _ = history.record(line, &cwd_str, resolved_ws.as_deref(), last_status);
     }
 }

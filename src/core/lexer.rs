@@ -1,22 +1,42 @@
 use std::env;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WordPart {
+    Literal(String),  // from '...', "..." or \x
+    Unquoted(String), // eligible for *, ?, [...]
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Token {
-    Word(String),
-    Pipe,               // |
-    RedirectIn,         // <
-    RedirectOut,        // >
-    RedirectApp,        // >>
-    And,                // &&
-    Or,                 // ||
-    Semi,               // ;
-    RedirectErr,        // 2>
-    RedirectErrApp,     // 2>>
-    RedirectErrToOut,   // 2>&1
+    Word(Vec<WordPart>),
+    Pipe,             // |
+    RedirectIn,       // <
+    RedirectOut,      // >
+    RedirectApp,      // >>
+    And,              // &&
+    Or,               // ||
+    Semi,             // ;
+    RedirectErr,      // 2>
+    RedirectErrApp,   // 2>>
+    RedirectErrToOut, // 2>&1
 }
 
-fn push_current(current: &mut String, tokens: &mut Vec<Token>) {
+fn push_char(current: &mut Vec<WordPart>, ch: char, literal: bool) {
+    match (current.last_mut(), literal) {
+        (Some(WordPart::Literal(s)), true) => s.push(ch),
+        (Some(WordPart::Unquoted(s)), false) => s.push(ch),
+        (_, true) => current.push(WordPart::Literal(ch.to_string())),
+        (_, false) => current.push(WordPart::Unquoted(ch.to_string())),
+    }
+}
+
+fn push_str(current: &mut Vec<WordPart>, text: &str, literal: bool) {
+    for ch in text.chars() {
+        push_char(current, ch, literal);
+    }
+}
+
+fn push_current(current: &mut Vec<WordPart>, tokens: &mut Vec<Token>) {
     if !current.is_empty() {
         tokens.push(Token::Word(std::mem::take(current)));
     }
@@ -25,7 +45,7 @@ fn push_current(current: &mut String, tokens: &mut Vec<Token>) {
 pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
-    let mut current = String::new();
+    let mut current: Vec<WordPart> = Vec::new();
     let mut in_single_quote = false;
     let mut in_double_quote = false;
 
@@ -34,7 +54,7 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
             if ch == '\'' {
                 in_single_quote = false;
             } else {
-                current.push(ch);
+                push_char(&mut current, ch, true);
             }
             continue;
         }
@@ -42,22 +62,22 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
         if in_double_quote {
             match ch {
                 '"' => in_double_quote = false,
-                '$' => current.push_str(&read_env_var(&mut chars, last_status)),
+                '$' => push_str(&mut current, &read_env_var(&mut chars, last_status), true),
                 '\\' => {
                     if let Some(escaped) = chars.next() {
                         match escaped {
-                            '"' | '\\' | '$' | '`' => current.push(escaped),
+                            '"' | '\\' | '$' | '`' => push_char(&mut current, escaped, true),
                             '\n' => {} // line continuation
                             _ => {
-                                current.push('\\');
-                                current.push(escaped);
+                                push_char(&mut current, '\\', true);
+                                push_char(&mut current, escaped, true);
                             }
                         }
                     } else {
                         return Err("syntax error: trailing backslash".to_string());
                     }
                 }
-                _ => current.push(ch),
+                _ => push_char(&mut current, ch, true),
             }
             continue;
         }
@@ -68,19 +88,19 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
             }
             '\'' => in_single_quote = true,
             '"' => in_double_quote = true,
-            '$' => current.push_str(&read_env_var(&mut chars, last_status)),
+            '$' => push_str(&mut current, &read_env_var(&mut chars, last_status), true),
             '~' if current.is_empty()
                 && matches!(chars.peek(), None | Some('/') | Some(' ') | Some('\t')) =>
             {
                 if let Ok(home) = env::var("HOME") {
-                    current.push_str(&home);
+                    push_str(&mut current, &home, true);
                 } else {
-                    current.push('~');
+                    push_char(&mut current, '~', true);
                 }
             }
             '\\' => {
                 if let Some(escaped) = chars.next() {
-                    current.push(escaped);
+                    push_char(&mut current, escaped, true);
                 } else {
                     return Err("syntax error: trailing backslash".to_string());
                 }
@@ -118,7 +138,7 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
                 tokens.push(Token::RedirectIn);
             }
             '>' => {
-                if current == "2" {
+                if matches! (current.as_slice(), [WordPart::Unquoted(s)] if s == "2") {
                     current.clear();
                     if chars.peek() == Some(&'>') {
                         chars.next();
@@ -135,19 +155,19 @@ pub fn tokenize(input: &str, last_status: i32) -> Result<Vec<Token>, String> {
                         tokens.push(Token::RedirectErr);
                     }
                 } else {
-                push_current(&mut current, &mut tokens);
-                if chars.peek() == Some(&'>') {
-                    chars.next();
-                    tokens.push(Token::RedirectApp);
-                } else {
-                    tokens.push(Token::RedirectOut);
+                    push_current(&mut current, &mut tokens);
+                    if chars.peek() == Some(&'>') {
+                        chars.next();
+                        tokens.push(Token::RedirectApp);
+                    } else {
+                        tokens.push(Token::RedirectOut);
+                    }
                 }
             }
-        }
-            _ => current.push(ch),
+            _ => push_char(&mut current, ch, false),
         }
     }
-        push_current(&mut current, &mut tokens);
+    push_current(&mut current, &mut tokens);
 
     if in_single_quote || in_double_quote {
         return Err("syntax error: unclosed quote".to_string());

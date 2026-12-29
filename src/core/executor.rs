@@ -1,3 +1,4 @@
+use crate::core::glob::expand_word;
 use crate::core::parser::{ChainOp, ChainedPipeline, ParsedCommand};
 use std::env;
 use std::fs::{File, OpenOptions};
@@ -113,6 +114,7 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
     let mut exit_code: i32 = 0;
 
     while let Some(parsed) = commands.next() {
+        let expanded_args: Vec<String> = parsed.args.iter().flat_map(|w| expand_word(w)).collect();
         match parsed.cmd.as_str() {
             "exit" => return ExecOutcome::Exit,
             "cd" => {
@@ -124,7 +126,7 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                     .map(|p| p.to_string_lossy().to_string());
                 let mut err = String::new();
 
-                let target = match parsed.args.first().map(String::as_str) {
+                let target = match expanded_args.first().map(String::as_str) {
                     Some("-") => match env::var("OLDPWD") {
                         Ok(prev) => Some((prev.clone(), format!("{prev}\n"))),
                         Err(_) => {
@@ -173,12 +175,12 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                 }
                 exit_code = 0;
                 let mut err = String::new();
-                for arg in &parsed.args {
+                for arg in &expanded_args {
                     if let Some((key, val)) = arg.split_once('=') {
                         // Safety: single-threaded shell loop
                         unsafe { env::set_var(key, val) };
                     } else {
-                        err.push_str("export: expected KEY=VALUE");
+                        err.push_str("export: expected KEY=VALUE\n");
                         exit_code = 1;
                     }
                 }
@@ -202,7 +204,7 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                     }
                     Err(e) => {
                         exit_code = 1;
-                        (String::new(), format!("pwd: {e}"))
+                        (String::new(), format!("pwd: {e}\n"))
                     }
                 };
                 match emit_builtin_io(out, err, &parsed, commands.peek().is_some()) {
@@ -218,12 +220,12 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                 if let Some(prev) = previous_command.take() {
                     children.push(prev);
                 }
-                let (skip_newline, rest) = if parsed.args.first().map(String::as_str) == Some("-n")
-                {
-                    (true, &parsed.args[1..])
-                } else {
-                    (false, parsed.args.as_slice())
-                };
+                let (skip_newline, rest) =
+                    if expanded_args.first().map(String::as_str) == Some("-n") {
+                        (true, &expanded_args[1..])
+                    } else {
+                        (false, expanded_args.as_slice())
+                    };
                 let mut out = rest.join(" ");
                 if !skip_newline {
                     out.push('\n');
@@ -241,7 +243,7 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
                 }
             }
             "unset" => {
-                for key in &parsed.args {
+                for key in &expanded_args {
                     //Safety: single-threaded shell loop
                     unsafe { env::remove_var(key) };
                 }
@@ -342,7 +344,7 @@ pub fn execute_pipeline(pipeline: Vec<ParsedCommand>) -> ExecOutcome {
 
                 let mut command = Command::new(cmd);
                 command
-                    .args(&parsed.args)
+                    .args(&expanded_args)
                     .stdin(stdin_cfg)
                     .stdout(stdout_cfg)
                     .stderr(stderr_cfg);

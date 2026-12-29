@@ -1,20 +1,22 @@
+use crate::core::glob::expand_word;
 use crate::core::history::{HistoryScope, HistoryStore};
-use crate::core::lexer::{tokenize, Token};
-use crate::core::parser::{parse_command_list, parse_pipeline, ChainOp};
+use crate::core::lexer::{Token, WordPart, tokenize};
+use crate::core::parser::{ChainOp, parse_command_list, parse_pipeline};
+
+fn unq(s: &str) -> Token {
+    Token::Word(vec![WordPart::Unquoted(s.into())])
+}
+
+fn lit(s: &str) -> Token {
+    Token::Word(vec![WordPart::Literal(s.into())])
+}
 
 // --- Lexer tests ---
 
 #[test]
 fn lex_basic_words_and_whitespace() {
     let tokens = tokenize("   echo   hello\tworld   ", 0).unwrap();
-    assert_eq!(
-        tokens,
-        vec![
-            Token::Word("echo".into()),
-            Token::Word("hello".into()),
-            Token::Word("world".into()),
-        ]
-    );
+    assert_eq!(tokens, vec![unq("echo"), unq("hello"), unq("world"),]);
 }
 
 #[test]
@@ -23,16 +25,16 @@ fn lex_pipes_and_redirections() {
     assert_eq!(
         tokens,
         vec![
-            Token::Word("cat".into()),
+            unq("cat"),
             Token::RedirectIn,
-            Token::Word("in.txt".into()),
+            unq("in.txt"),
             Token::Pipe,
-            Token::Word("grep".into()),
-            Token::Word("foo".into()),
+            unq("grep"),
+            unq("foo"),
             Token::RedirectOut,
-            Token::Word("out.txt".into()),
+            unq("out.txt"),
             Token::RedirectApp,
-            Token::Word("log.txt".into()),
+            unq("log.txt"),
         ]
     );
 }
@@ -43,13 +45,13 @@ fn lex_chain_operators() {
     assert_eq!(
         tokens,
         vec![
-            Token::Word("a".into()),
+            unq("a"),
             Token::And,
-            Token::Word("b".into()),
+            unq("b"),
             Token::Or,
-            Token::Word("c".into()),
+            unq("c"),
             Token::Semi,
-            Token::Word("d".into()),
+            unq("d"),
         ]
     );
 }
@@ -60,21 +62,21 @@ fn lex_operators_without_spaces() {
     assert_eq!(
         tokens,
         vec![
-            Token::Word("a".into()),
+            unq("a"),
             Token::And,
-            Token::Word("b".into()),
+            unq("b"),
             Token::Or,
-            Token::Word("c".into()),
+            unq("c"),
             Token::Semi,
-            Token::Word("d".into()),
+            unq("d"),
             Token::Pipe,
-            Token::Word("e".into()),
+            unq("e"),
             Token::RedirectOut,
-            Token::Word("f".into()),
+            unq("f"),
             Token::RedirectApp,
-            Token::Word("g".into()),
+            unq("g"),
             Token::RedirectIn,
-            Token::Word("h".into()),
+            unq("h"),
         ]
     );
 }
@@ -84,11 +86,7 @@ fn lex_quotes_preserve_operators_as_literals() {
     let tokens = tokenize(r#"echo 'a && b | c; d' "x || y""#, 0).unwrap();
     assert_eq!(
         tokens,
-        vec![
-            Token::Word("echo".into()),
-            Token::Word("a && b | c; d".into()),
-            Token::Word("x || y".into()),
-        ]
+        vec![unq("echo"), lit("a && b | c; d"), lit("x || y"),]
     );
 }
 
@@ -97,12 +95,12 @@ fn lex_env_var_and_tilde_expansion() {
     let home = std::env::var("HOME").expect("HOME should be set");
     let tokens = tokenize("echo $HOME '$HOME' ~", 0).unwrap();
 
-    assert_eq!(tokens[0], Token::Word("echo".into()));
-    assert_eq!(tokens[1], Token::Word(home.clone()));
-    assert_eq!(tokens[2], Token::Word("$HOME".into()));
+    assert_eq!(tokens[0], unq("echo"));
+    assert_eq!(tokens[1], lit(&home));
+    assert_eq!(tokens[2], lit("$HOME"));
 
     if let Ok(home) = std::env::var("HOME") {
-        assert_eq!(tokens[3], Token::Word(home));
+        assert_eq!(tokens[3], lit(&home));
     }
 }
 
@@ -135,9 +133,19 @@ fn parse_single_pipeline_lengths() {
 
 #[test]
 fn parse_invalid_control_operators_error() {
-    for bad in ["&& echo hi", "|| echo hi", "; echo hi", "echo hi &&", "echo hi ||", "echo a && && echo b"] {
+    for bad in [
+        "&& echo hi",
+        "|| echo hi",
+        "; echo hi",
+        "echo hi &&",
+        "echo hi ||",
+        "echo a && && echo b",
+    ] {
         let tokens = tokenize(bad, 0).unwrap();
-        assert!(parse_command_list(tokens).is_err(), "expected error for: {bad}");
+        assert!(
+            parse_command_list(tokens).is_err(),
+            "expected error for: {bad}"
+        );
     }
 }
 
@@ -152,13 +160,7 @@ fn lex_last_exit_status_expansion() {
     let tokens = tokenize("echo $? \"$?\" '$?' ${?}", 127).unwrap();
     assert_eq!(
         tokens,
-        vec![
-            Token::Word("echo".into()),
-            Token::Word("127".into()),
-            Token::Word("127".into()),
-            Token::Word("$?".into()),
-            Token::Word("127".into()),
-        ]
+        vec![unq("echo"), lit("127"), lit("127"), lit("$?"), lit("127"),]
     );
 }
 
@@ -186,9 +188,7 @@ fn seed_history() -> HistoryStore {
 fn history_search_general_other_order_and_limit() {
     let store = seed_history();
 
-    let entries = store
-        .search(HistoryScope::General, None, None, 2)
-        .unwrap();
+    let entries = store.search(HistoryScope::General, None, None, 2).unwrap();
 
     assert_eq!(entries.len(), 2);
     // Newest first (id DESC tie-breaks same-second timestamp)
@@ -205,7 +205,7 @@ fn history_search_by_workspace() {
         .unwrap();
 
     let cmds: Vec<&str> = entries.iter().map(|e| e.command.as_str()).collect();
-    assert_eq! (cmds, vec!["cargo run", "cargo test", "cargo build"]);
+    assert_eq!(cmds, vec!["cargo run", "cargo test", "cargo build"]);
 }
 
 #[test]
@@ -213,7 +213,12 @@ fn history_search_by_cwd() {
     let store = seed_history();
 
     let entries = store
-        .search(HistoryScope::General, Some("/home/raul/downloads"), None, 10)
+        .search(
+            HistoryScope::General,
+            Some("/home/raul/downloads"),
+            None,
+            10,
+        )
         .unwrap();
 
     assert_eq!(entries.len(), 1);
@@ -258,7 +263,7 @@ fn history_rename_workspace() {
     assert_eq!(updated, 3);
 
     let old_entries = store
-        .search(HistoryScope::Workspace("ronsole" ), None, None, 10)
+        .search(HistoryScope::Workspace("ronsole"), None, None, 10)
         .unwrap();
     let new_entries = store
         .search(HistoryScope::Workspace("shell"), None, None, 10)
@@ -266,4 +271,137 @@ fn history_rename_workspace() {
 
     assert!(old_entries.is_empty());
     assert_eq!(new_entries.len(), 3);
+}
+
+// --- Glob tests ---
+
+fn make_glob_temp_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ronsole_glob_{}_{}", std::process::id(), name));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn word_parts(input: &str) -> Vec<WordPart> {
+    match tokenize(input, 0).unwrap().into_iter().next().unwrap() {
+        Token::Word(parts) => parts,
+        other => panic!("expected Word token, got {other:?}"),
+    }
+}
+
+#[test]
+fn glob_star_question_and_sorting() {
+    let dir = make_glob_temp_dir("basic");
+    for f in ["b.rs", "a.rs", "c.txt", "f1.rs", "f12.rs", ".hidden.rs"] {
+        std::fs::write(dir.join(f), "").unwrap();
+    }
+
+    let star_rs = expand_word(&word_parts(&format!("{}/*.rs", dir.display())));
+    assert_eq!(
+        star_rs,
+        vec![
+            format!("{}/a.rs", dir.display()),
+            format!("{}/b.rs", dir.display()),
+            format!("{}/f1.rs", dir.display()),
+            format!("{}/f12.rs", dir.display()),
+        ]
+    );
+
+    let q_rs = expand_word(&word_parts(&format!("{}/f?.rs", dir.display())));
+    assert_eq!(q_rs, vec![format!("{}/f1.rs", dir.display())]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glob_dotfiles_require_leading_dot() {
+    let dir = make_glob_temp_dir("dotfiles");
+    std::fs::write(dir.join("visible.txt"), "").unwrap();
+    std::fs::write(dir.join(".secret"), "").unwrap();
+
+    let normal = expand_word(&word_parts(&format!("{}/*", dir.display())));
+    assert_eq!(normal, vec![format!("{}/visible.txt", dir.display())]);
+
+    let hidden = expand_word(&word_parts(&format!("{}/.*", dir.display())));
+    assert_eq!(hidden, vec![format!("{}/.secret", dir.display())]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glob_mixed_quoting_and_escapes() {
+    let dir = make_glob_temp_dir("quoting");
+    std::fs::write(dir.join("*literal.rs"), "").unwrap();
+    std::fs::write(dir.join("normal.rs"), "").unwrap();
+
+    // Quoted '*' stays literal and does not match anything -> fallback
+    let quoted = expand_word(&word_parts(&format!("{}/\"*.rs\"", dir.display())));
+    assert_eq!(quoted, vec![format!("{}/*.rs", dir.display())]);
+
+    // Escaped first '*', unquoted second '*' -> matches only '*literal.rs'
+    let escaped = expand_word(&word_parts(&format!(r"{}/\**.rs", dir.display())));
+    assert_eq!(escaped, vec![format!("{}/*literal.rs", dir.display())]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glob_char_classes_and_unclosed_bracket() {
+    let dir = make_glob_temp_dir("classes");
+    for f in ["a1.txt", "b2.txt", "c3.txt", "[raw.txt"] {
+        std::fs::write(dir.join(f), "").unwrap();
+    }
+
+    let range = expand_word(&word_parts(&format!("{}/[a-b]?.txt", dir.display())));
+    assert_eq!(
+        range,
+        vec![
+            format!("{}/a1.txt", dir.display()),
+            format!("{}/b2.txt", dir.display()),
+        ]
+    );
+
+    let negated = expand_word(&word_parts(&format!("{}/[!a-b]?.txt", dir.display())));
+    assert_eq!(negated, vec![format!("{}/c3.txt", dir.display())]);
+
+    let unclosed = expand_word(&word_parts(&format!("{}/[raw.txt", dir.display())));
+    assert_eq!(unclosed, vec![format!("{}/[raw.txt", dir.display())]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glob_multi_segment_and_no_match_fallback() {
+    let dir = make_glob_temp_dir("nested");
+    std::fs::create_dir_all(dir.join("sub1")).unwrap();
+    std::fs::create_dir_all(dir.join("sub2")).unwrap();
+    std::fs::write(dir.join("sub1/one.rs"), "").unwrap();
+    std::fs::write(dir.join("sub2/two.rs"), "").unwrap();
+
+    let nested = expand_word(&word_parts(&format!("{}/*/*.rs", dir.display())));
+    assert_eq!(
+        nested,
+        vec![
+            format!("{}/sub1/one.rs", dir.display()),
+            format!("{}/sub2/two.rs", dir.display()),
+        ]
+    );
+
+    let missing = expand_word(&word_parts(&format!("{}/*.doesnotexist", dir.display())));
+    assert_eq!(missing, vec![format!("{}/*.doesnotexist", dir.display())]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn glob_env_var_stays_literal() {
+    // Safety rule: unquoted $VAR is WordPart::Literal and never globs
+    let dir = make_glob_temp_dir("envvar");
+    std::fs::write(dir.join("a.rs"), "").unwrap();
+
+    let pat = format!("{}/*.rs", dir.display());
+    let parts = vec![WordPart::Literal(pat.clone())];
+    assert_eq!(expand_word(&parts), vec![pat]);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

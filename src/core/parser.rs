@@ -1,11 +1,10 @@
-
-use crate::core::lexer::Token;
-
+use crate::core::glob::join_word;
+use crate::core::lexer::{Token, WordPart};
 
 #[derive(Debug)]
 pub struct ParsedCommand {
     pub cmd: String,
-    pub args: Vec<String>,
+    pub args: Vec<Vec<WordPart>>,
     pub stdin_file: Option<String>,
     pub stdout_file: Option<(String, bool)>, // (filename, append)
     pub stderr_file: Option<(String, bool)>, // (filename, append)
@@ -16,20 +15,20 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
     let mut commands = Vec::new();
     let mut iter = tokens.into_iter();
 
-    let mut current_args: Vec<String> = Vec::new();
+    let mut current_args: Vec<Vec<WordPart>> = Vec::new();
     let mut stdin_file: Option<String> = None;
     let mut stdout_file: Option<(String, bool)> = None;
     let mut stderr_file: Option<(String, bool)> = None;
     let mut stderr_to_stdout = false;
 
     let flush_command = |commands: &mut Vec<ParsedCommand>,
-                         args: &mut Vec<String>,
+                         args: &mut Vec<Vec<WordPart>>,
                          stdin_f: &mut Option<String>,
                          stdout_f: &mut Option<(String, bool)>,
                          stderr_f: &mut Option<(String, bool)>,
                          stderr_to_stdout: &mut bool| {
         if !args.is_empty() {
-            let cmd = args.remove(0);
+            let cmd = join_word(&args.remove(0));
             commands.push(ParsedCommand {
                 cmd,
                 args: std::mem::take(args),
@@ -58,15 +57,15 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
                 );
             }
             Token::RedirectIn => match iter.next() {
-                Some(Token::Word(file)) => stdin_file = Some(file),
+                Some(Token::Word(file)) => stdin_file = Some(join_word(&file)),
                 _ => return Err("syntax error: expected file after '<'".to_string()),
             },
             Token::RedirectOut => match iter.next() {
-                Some(Token::Word(file)) => stdout_file = Some((file, false)),
+                Some(Token::Word(file)) => stdout_file = Some((join_word(&file), false)),
                 _ => return Err("syntax error: expected file after '>'".to_string()),
             },
             Token::RedirectApp => match iter.next() {
-                Some(Token::Word(file)) => stdout_file = Some((file, true)),
+                Some(Token::Word(file)) => stdout_file = Some((join_word(&file), true)),
                 _ => return Err("syntax error: expected file after '>>'".to_string()),
             },
             Token::And | Token::Or | Token::Semi => {
@@ -74,14 +73,14 @@ pub fn parse_pipeline(tokens: Vec<Token>) -> Result<Vec<ParsedCommand>, String> 
             }
             Token::RedirectErr => match iter.next() {
                 Some(Token::Word(file)) => {
-                    stderr_file = Some((file, false));
+                    stderr_file = Some((join_word(&file), false));
                     stderr_to_stdout = false;
                 }
                 _ => return Err("syntax error: expected file after '2>'".to_string()),
             },
             Token::RedirectErrApp => match iter.next() {
                 Some(Token::Word(file)) => {
-                    stderr_file = Some((file, true));
+                    stderr_file = Some((join_word(&file), true));
                     stderr_to_stdout = false;
                 }
                 _ => return Err("syntax error: expected file after '2>>'".to_string()),

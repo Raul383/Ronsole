@@ -1,8 +1,9 @@
 pub mod builtins;
 pub mod executor;
+pub mod glob;
 pub mod history;
 pub mod lexer;
 pub mod parser;
-pub mod workspace;
 #[cfg(test)]
 mod tests;
+pub mod workspace;
